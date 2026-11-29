@@ -16,14 +16,20 @@ export class Bridge {
     this.stopped = false;
     this.timer = null;
     this.channel = null;
+    this.started = false;
+    this.realtimeReady = false;
+    this.dbHealthy = true;
+    this.wakeRunning = false;
+    this.pendingWake = false;
+    this.lastExpiryScan = null;
   }
 
   async start() {
     await this.claude.health();
     const recovered = await this.store.recoverOrphans();
     if (recovered.length) this.logger.warn("bridge.orphans_reconciled", { count: recovered.length });
-    this.channel = this.store.subscribe(() => this.wake());
-    this.timer = setInterval(() => this.wake(), this.config.pollIntervalMs);
+    this.started = true;
+    this.channel = this.store.subscribe(() => this.wake(), (status) => this.onRealtimeStatus(status));
     this.wake();
     this.logger.info("bridge.started", { bridge_id: this.config.bridgeId,
       default_directory: this.config.defaultDirectory, sdk_primary: true,
@@ -33,7 +39,8 @@ export class Bridge {
   async stop() {
     if (this.stopped) return;
     this.stopped = true;
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
+    this.timer = null;
     await this.store.unsubscribe(this.channel).catch(() => {});
     for (const active of this.active.values()) {
       active.cancelReason = "shutdown";
@@ -44,23 +51,70 @@ export class Bridge {
     this.logger.info("bridge.stopped");
   }
 
+  onRealtimeStatus(status) {
+    if (this.stopped || !this.started) return;
+    const ready = status === "SUBSCRIBED";
+    const changed = this.realtimeReady !== ready;
+    this.realtimeReady = ready;
+    // Resubscription may follow a missed INSERT; check the durable queue now.
+    if (changed || ready) this.wake();
+  }
+
+  expiryScanInterval() {
+    return Math.min(60000, (this.config.claimLeaseSeconds ?? 60) * 1000);
+  }
+
+  nextPollInterval() {
+    const normal = this.config.pollIntervalMs ?? 15000;
+    const idle = Math.max(normal, this.config.idlePollIntervalMs ?? 60000);
+    const cadence = this.realtimeReady && this.dbHealthy && this.active.size === 0 ? idle : normal;
+    // Never postpone a due lease scan beyond the next normal poll.
+    const untilScan = this.lastExpiryScan === null ? normal :
+      Math.max(0, this.expiryScanInterval() - (Date.now() - this.lastExpiryScan));
+    return Math.min(cadence, Math.max(normal, untilScan));
+  }
+
   wake() {
-    if (this.stopped || this.busy) return;
-    void this.tick().catch((error) => this.logger.error("bridge.tick_failed",
-      { error: errorObject(error, [this.config.supabaseServiceRoleKey]) }));
+    if (this.stopped || !this.started) return;
+    if (this.wakeRunning || this.busy) {
+      this.pendingWake = true;
+      return;
+    }
+    this.wakeRunning = true;
+    clearTimeout(this.timer);
+    this.timer = null;
+    void this.tick().then(() => {
+      this.dbHealthy = true;
+    }).catch((error) => {
+      this.dbHealthy = false;
+      this.logger.error("bridge.tick_failed",
+        { error: errorObject(error, [this.config.supabaseServiceRoleKey]) });
+    }).finally(() => {
+      this.wakeRunning = false;
+      if (this.stopped) return;
+      const pending = this.pendingWake;
+      this.pendingWake = false;
+      // After an error, use the bounded fallback timer, not a tight retry loop.
+      if (pending && this.dbHealthy) this.wake();
+      else this.timer = setTimeout(() => this.wake(), this.nextPollInterval());
+    });
   }
 
   async tick() {
     if (this.stopped || this.busy) return;
     this.busy = true;
     try {
-      for (const command of await this.store.expiredClaims()) {
-        await this.event(command, "command.lease_expired", {});
+      if (this.lastExpiryScan === null || Date.now() - this.lastExpiryScan >= this.expiryScanInterval()) {
+        for (const command of await this.store.expiredClaims()) {
+          await this.event(command, "command.lease_expired", {});
+        }
+        this.lastExpiryScan = Date.now();
       }
       for (let count = 0; count < 10 && !this.stopped; count++) {
         const command = await this.store.claim(this.config.bridgeId, this.config.claimLeaseSeconds);
         if (!command) break;
         await this.execute(command);
+        if (count === 9) this.pendingWake = true; // Drain a burst without waiting for the timer.
       }
     } finally {
       this.busy = false;

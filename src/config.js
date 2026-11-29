@@ -40,6 +40,7 @@ export function loadConfig(env = process.env, { checkExecutable = true } = {}) {
     defaultDirectory: path.resolve(defaultDirectory),
     bridgeId: env.BRIDGE_ID || `${os.hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`,
     pollIntervalMs: positiveInt(env.BRIDGE_POLL_INTERVAL_MS, 15000, "BRIDGE_POLL_INTERVAL_MS", { min: 1000, max: 300000 }),
+    idlePollIntervalMs: positiveInt(env.BRIDGE_IDLE_POLL_INTERVAL_MS, 60000, "BRIDGE_IDLE_POLL_INTERVAL_MS", { min: 1000, max: 300000 }),
     claimLeaseSeconds: positiveInt(env.BRIDGE_CLAIM_LEASE_SECONDS, 60, "BRIDGE_CLAIM_LEASE_SECONDS", { min: 15, max: 300 }),
     maxEventChars: positiveInt(env.BRIDGE_MAX_EVENT_CHARS, 12000, "BRIDGE_MAX_EVENT_CHARS", { min: 1000, max: 50000 }),
     permissionMode: enumValue(env.CLAUDE_PERMISSION_MODE, "default", "CLAUDE_PERMISSION_MODE",

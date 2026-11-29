@@ -16,7 +16,7 @@ the existing approval audit and interrupt protocol remain intact. An interrupt a
 - Private `coord.claude_*` tables use RLS with no anon/authenticated policies.
 - PostgREST objects are security-invoker views/RPCs granted only to `service_role`.
 - Commands require a unique UUID idempotency key and are claimed atomically with a lease.
-- Realtime is only a wake-up hint; a 15-second poll is the recovery path.
+- Realtime is a wake-up hint, not the source of truth. When subscribed and no SDK turn is active, the default idle queue poll is 60 seconds. Active turns, disconnections and database errors use the original 15-second default fallback. Expired-claim scans are independently rate-limited, and wakeups received during an in-flight tick are coalesced without dropping work.
 - A crash after dispatch produces `needs_reconciliation`. External work is never auto-replayed.
 - SDK token deltas and auxiliary system notifications are counted but not stored. Persisted init,
   assistant, result, lifecycle, and error events are sanitized and bounded.
@@ -85,3 +85,12 @@ session directory must be an absolute path and access is governed solely by Ubun
 ## License
 
 MIT
+
+## Adaptive polling configuration
+
+- `BRIDGE_POLL_INTERVAL_MS`: normal/active and disconnected-Realtime cadence (default 15000 ms; existing environment overrides are preserved).
+- `BRIDGE_IDLE_POLL_INTERVAL_MS`: idle cadence (default 60000 ms), effective only with subscribed Realtime, successful database access and no active SDK turn. The cadence is never faster than the normal setting merely because an idle override is smaller; lease scanning can shorten the idle interval.
+- Expired-claim scans are rate-limited to once per configured lease duration or 60 seconds, whichever is shorter, subject to tick cadence. Startup orphan reconciliation, atomic claiming and no-replay behavior are unchanged.
+- Subscription recovery triggers an immediate durable queue check. Failed database access falls back to the normal cadence without a tight retry loop.
+- No schema, SDK, provider, model, or permission-policy changes are required. The default configuration may reuse Kilo's existing environment file; do not change that shared file merely to apply the idle default.
+- Before production rollout, test idle request cadence, Realtime wakeups, disconnection recovery, active-turn approval/interrupt behavior and request volume. CI uses synthetic fixtures and does not establish production readiness.
