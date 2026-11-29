@@ -17,11 +17,12 @@ export function createStore(config, logger) {
   });
   const db = client.schema("public");
   return {
-    subscribe(wake) {
+    subscribe(wake, onStatus) {
       return client.channel("claude-bridge-commands")
-        .on("postgres_changes", { event: "INSERT", schema: "coord", table: "claude_commands" }, wake)
+        .on("postgres_changes", { event: "INSERT", schema: "coord", table: "claude_commands" }, () => wake())
         .subscribe((status, error) => {
-          if (status === "SUBSCRIBED") wake();
+          if (onStatus) onStatus(status);
+          else if (status === "SUBSCRIBED") wake();
           if (error) logger.warn("realtime.error", { message: error.message });
         });
     },

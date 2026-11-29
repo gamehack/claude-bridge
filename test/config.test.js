@@ -29,3 +29,10 @@ test("explicit unattended mode and policy are validated", () => {
   assert.throws(() => loadConfig(env({ CLAUDE_PERMISSION_MODE: "typo" })), /CLAUDE_PERMISSION_MODE/);
   assert.throws(() => loadConfig(env({ BRIDGE_APPROVAL_POLICY: "typo" })), /BRIDGE_APPROVAL_POLICY/);
 });
+
+test("idle polling defaults to 60 seconds and validates overrides", () => {
+  assert.equal(loadConfig(env()).idlePollIntervalMs, 60000);
+  assert.equal(loadConfig(env({ BRIDGE_IDLE_POLL_INTERVAL_MS: "120000" })).idlePollIntervalMs, 120000);
+  assert.throws(() => loadConfig(env({ BRIDGE_IDLE_POLL_INTERVAL_MS: "0" })), /BRIDGE_IDLE_POLL_INTERVAL_MS/);
+  assert.throws(() => loadConfig(env({ BRIDGE_IDLE_POLL_INTERVAL_MS: "300001" })), /BRIDGE_IDLE_POLL_INTERVAL_MS/);
+});
